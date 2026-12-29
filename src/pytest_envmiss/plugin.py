@@ -15,6 +15,10 @@ import pytest
 from _pytest.monkeypatch import MonkeyPatch
 
 _Environ = type(os.environ)
+# These methods call the same item operations as direct writes. Use exact
+# frames so we don't mistake a write from a user helper for a test write.
+_MAPPING_MUTATORS = tuple(getattr(getattr(_Environ, name), "__code__", None)
+                          for name in ("pop", "update", "setdefault"))
 # Frames that only pass a read on: os.getenv, Mapping.get and __contains__.
 _PASS_THROUGH = {os.__file__, sys.modules["_collections_abc"].__file__, "<frozen os>",
                  "<frozen _collections_abc>"}
@@ -51,6 +55,8 @@ class Recorder:
         self.findings = {}
         self.start = {}         # the environment as this test found it
         self.track_direct = False
+        self.cleared = set()    # removed by clear() and not put back yet
+        self.clear_wrapper_code = None
         self.in_test = False
         self._original = None
         self._audit_added = False
@@ -76,7 +82,8 @@ class Recorder:
         self.in_test = False
 
     def read(self, name, frame):
-        while frame is not None and frame.f_code.co_filename in _PASS_THROUGH:
+        while frame is not None and (frame.f_code.co_filename in _PASS_THROUGH
+                                     or frame.f_code is self.clear_wrapper_code):
             frame = frame.f_back
         if frame is None:
             return
@@ -130,7 +137,14 @@ class Recorder:
         if before == after:
             return
         raw = self.start.get(os.environ.encodekey(name))
-        if after == (None if raw is None else os.environ.decodevalue(raw)):
+        restored = after == (None if raw is None else os.environ.decodevalue(raw))
+        if name in self.cleared:
+            self.cleared.discard(name)
+            if restored:
+                # clear() then put back: that is how tests restore os.environ.
+                self.changed.pop(name, None)
+                return
+        if restored:
             # The old change may have been unread, but restoring it isn't
             # a fresh change. Use the value from before the successful write.
             self.settle_value(name, before)
@@ -218,15 +232,41 @@ class EnvMiss:
         def watch_direct(write):
             def wrapped(environ, key, *args):
                 if (recorder.track_direct and environ is os.environ
-                        and isinstance(key, str)
-                        and recorder._is_test_file(sys._getframe(1).f_code.co_filename)):
-                    name = _name(key)
-                    before = _value(name)
-                    write(environ, key, *args)
-                    recorder.direct_change(name, before)
-                else:
-                    write(environ, key, *args)
+                        and isinstance(key, str)):
+                    caller = sys._getframe(1)
+                    while caller and caller.f_code in _MAPPING_MUTATORS:
+                        caller = caller.f_back
+                    if caller and recorder._is_test_file(caller.f_code.co_filename):
+                        name = _name(key)
+                        before = _value(name)
+                        result = write(environ, key, *args)
+                        recorder.direct_change(name, before)
+                        return result
+                return write(environ, key, *args)
             return wrapped
+
+        clear = _Environ.clear
+
+        def patched_clear(environ, *args, **kwargs):
+            if (not recorder.track_direct or environ is not os.environ
+                    or not recorder._is_test_file(sys._getframe(1).f_code.co_filename)):
+                return clear(environ, *args, **kwargs)
+            # Some Python versions clear the backing store directly, without
+            # going through __delitem__. Judge only keys actually removed.
+            before = dict(environ._data)
+            try:
+                return clear(environ, *args, **kwargs)
+            finally:
+                for key in before.keys() - environ._data.keys():
+                    name = environ.decodekey(key)
+                    previous = environ.decodevalue(before[key])
+                    # Judge the unread value clear() actually took away. A
+                    # failed clear must not settle a value still in use.
+                    recorder.settle_value(name, previous)
+                    recorder.direct_change(name, previous)
+                    recorder.cleared.add(name)
+
+        recorder.clear_wrapper_code = patched_clear.__code__
 
         def patched_setitem(monkeypatch, dic, name, value):
             setitem(monkeypatch, dic, name, value)
@@ -277,6 +317,7 @@ class EnvMiss:
             self._restore.append((_Environ, name, old))
 
         for owner, name, new, old in (
+                (_Environ, "clear", patched_clear, vars(_Environ).get("clear")),
                 (BaseProcess, "start", patched_start, start),
                 (MonkeyPatch, "setitem", patched_setitem, setitem),
                 (MonkeyPatch, "delitem", patched_delitem, delitem),
@@ -288,8 +329,12 @@ class EnvMiss:
 
     def pytest_unconfigure(self):
         for owner, name, old in reversed(self._restore):
-            setattr(owner, name, old)
+            if old is None:
+                delattr(owner, name)  # restore inherited os.environ.clear
+            else:
+                setattr(owner, name, old)
         self._restore = []
+        recorder.clear_wrapper_code = None
         recorder.owned = False
         recorder.track_direct = False
         recorder.uninstall()
@@ -298,6 +343,7 @@ class EnvMiss:
     def pytest_runtest_setup(self, item):
         recorder.drain()
         recorder.start = dict(os.environ._data)
+        recorder.cleared.clear()
         recorder.in_test = item.get_closest_marker("allow_unread_env") is None
         recorder.track_direct = recorder.in_test
 

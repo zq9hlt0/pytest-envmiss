@@ -296,12 +296,13 @@ def test_read(remove_api_url):
     "before = os.environ.pop('API_URL')",
     "before = os.environ['API_URL']; os.environ.update(API_URL='test')",
 ])
-def test_restore_after_untracked_mapping_methods(app, change):
+def test_restore_after_mapping_methods(app, change):
     result = run(app, """
 os.environ['API_URL'] = 'runtime'  # different from what the import saw
 
 def test_a():
     %s
+    config.load('API_URL')
     os.environ['API_URL'] = before
 """ % change, "--envmiss=fail")
     result.assert_outcomes(passed=1, warnings=0)
@@ -357,4 +358,139 @@ def test_a(shared):
         else:
             os.environ['API_URL'] = prior
 """ % fixture_write, "--envmiss=fail")
+    result.assert_outcomes(passed=1, warnings=0)
+
+
+@pytest.mark.parametrize("method,initial", [
+    ("os.environ.pop('API_URL')", "original"),
+    ("os.environ.update(API_URL='test')", None),
+    ("os.environ.setdefault('API_URL', 'test')", None),
+])
+def test_reports_unread_mapping_method(app, monkeypatch, method, initial):
+    if initial is not None:
+        monkeypatch.setenv('API_URL', initial)
+    result = run(app, f"""
+def test_a():
+    prior = os.environ.copy()
+    try:
+        {method}
+    finally:
+        if 'API_URL' in prior:
+            os.environ.update(prior)
+        else:
+            os.environ.pop('API_URL')
+""")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*app?config.py:4,*"])
+
+
+def test_mapping_methods_are_quiet_after_a_live_read_and_restore(app):
+    result = run(app, """
+os.environ['API_URL'] = 'runtime'
+
+def test_pop_and_restore():
+    saved = os.environ.pop('API_URL')
+    assert config.load('API_URL') is None
+    os.environ.setdefault('API_URL', saved)
+
+def test_clear_and_restore():
+    saved = os.environ.copy()
+    os.environ.clear()
+    try:
+        assert config.load('API_URL') is None
+    finally:
+        os.environ.update(saved)
+""", "--envmiss=fail")
+    result.assert_outcomes(passed=2, warnings=0)
+
+
+def test_mapping_methods_that_do_not_change_environment_stay_quiet(app):
+    result = run(app, """
+os.environ['API_URL'] = 'runtime'
+
+def test_a():
+    assert os.environ.setdefault('API_URL', 'unused') == 'runtime'
+    os.environ.update(API_URL='runtime')
+    assert os.environ.pop('APP_DEBUG', None) is None
+    with pytest.raises(KeyError):
+        os.environ.pop('APP_DEBUG')
+""", "--envmiss=fail")
+    result.assert_outcomes(passed=1, warnings=0)
+
+
+def test_partial_mapping_update_before_an_error_is_seen(app):
+    result = run(app, """
+def test_a():
+    with pytest.raises(TypeError):
+        os.environ.update([('API_URL', 'ok'), ('TYPE_ERROR', None)])
+""")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*"])
+
+
+def test_session_mapping_writes_are_not_attributed_to_first_test(app):
+    result = run(app, """
+@pytest.fixture(scope='session')
+def shared():
+    os.environ.update(API_URL='session')
+    yield
+    os.environ.pop('API_URL')
+
+def test_a(shared):
+    prior = os.environ.copy()
+    os.environ.clear()
+    try:
+        assert config.load('API_URL') is None
+    finally:
+        os.environ.update(prior)
+
+def test_b(shared):
+    assert config.load('API_URL') == 'session'
+""", "--envmiss=fail")
+    result.assert_outcomes(passed=2, warnings=0)
+
+
+def test_clear_keeps_an_unread_change_that_it_undoes(app):
+    result = run(app, """
+def test_a():
+    prior = os.environ.copy()
+    os.environ.update(API_URL='test')
+    try:
+        os.environ.clear()
+    finally:
+        os.environ.update(prior)
+""")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*"])
+
+
+def test_clear_and_put_back_is_a_restore(app, monkeypatch):
+    monkeypatch.setenv('API_URL', 'original')
+    result = run(app, """
+def test_a():
+    prior = os.environ.copy()
+    os.environ.clear()
+    os.environ.update(prior)
+""", "--envmiss=fail")
+    result.assert_outcomes(passed=1, warnings=0)
+
+
+def test_clear_without_putting_back_is_reported(app, monkeypatch):
+    monkeypatch.setenv('API_URL', 'original')
+    result = run(app, """
+def test_a():
+    os.environ.clear()
+""")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*"])
+
+
+def test_failed_clear_does_not_settle_a_value_still_in_use(app):
+    result = run(app, """
+def test_a():
+    os.environ['API_URL'] = 'test'
+    with pytest.raises(TypeError):
+        os.environ.clear('no arguments allowed')
+    assert config.load('API_URL') == 'test'
+""", "--envmiss=fail")
     result.assert_outcomes(passed=1, warnings=0)
