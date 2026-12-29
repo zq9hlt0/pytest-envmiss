@@ -494,3 +494,44 @@ def test_a():
     assert config.load('API_URL') == 'test'
 """, "--envmiss=fail")
     result.assert_outcomes(passed=1, warnings=0)
+
+
+# popitem() takes whichever name comes first, so leave only API_URL. The rest go
+# back afterwards without being seen; API_URL stays as the write left it.
+ONLY_API_URL = """
+def test_a():
+    others = {k: v for k, v in os.environ._data.items()
+              if os.environ.decodekey(k) != 'API_URL'}
+    for key in others:
+        del os.environ._data[key]
+    try:
+        %s
+    finally:
+        os.environ._data.update(others)
+"""
+
+
+def test_reports_an_unread_union_update(app):
+    result = run(app, """
+def test_a():
+    os.environ |= {'API_URL': 'test'}
+""")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*app?config.py:4,*"])
+
+
+def test_reports_an_unread_popitem(app, monkeypatch):
+    monkeypatch.setenv("API_URL", "original")
+    result = run(app, ONLY_API_URL % "assert os.environ.popitem() == ('API_URL', 'original')")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*app?config.py:4,*"])
+
+
+@pytest.mark.parametrize("write", ["env |= {'API_URL': 'test'}", "env.popitem()"])
+def test_union_update_and_popitem_from_a_helper_module_stay_quiet(app, monkeypatch, write):
+    monkeypatch.setenv("API_URL", "original")
+    (app.path / "app" / "helper.py").write_text(
+        "import os\n\ndef write():\n    env = os.environ\n    %s\n" % write)
+    result = run(app, "from app import helper\n" + ONLY_API_URL % "helper.write()",
+                 "--envmiss=fail")
+    result.assert_outcomes(passed=1, warnings=0)

@@ -71,7 +71,7 @@ can still be reported.
 - Modules of installed, non-editable packages, and anything outside pytest's
   root directory.
 - Direct writes from non-test helper modules, wider-than-function fixtures,
-  or fixture teardown; `os.environ.popitem()` and `|=`; writes via
+  or fixture teardown; writes via
   `os.environb` or `os.putenv`; and reads made by C code.
 - Patching the copied value as well (`monkeypatch.setattr(config, "API_URL",
   ...)`) does not silence the report: the variable itself still went unread.

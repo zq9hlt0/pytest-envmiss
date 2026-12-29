@@ -18,7 +18,8 @@ _Environ = type(os.environ)
 # These methods call the same item operations as direct writes. Use exact
 # frames so we don't mistake a write from a user helper for a test write.
 _MAPPING_MUTATORS = tuple(getattr(getattr(_Environ, name), "__code__", None)
-                          for name in ("pop", "update", "setdefault"))
+                          for name in ("pop", "popitem", "update", "setdefault",
+                                       "__ior__"))  # __ior__ is |=
 # Frames that only pass a read on: os.getenv, Mapping.get and __contains__.
 _PASS_THROUGH = {os.__file__, sys.modules["_collections_abc"].__file__, "<frozen os>",
                  "<frozen _collections_abc>"}
