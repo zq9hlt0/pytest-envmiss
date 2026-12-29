@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pytest-envmiss"
+version = "0.1.0"
+description = "Tells you when a test set an environment variable that nothing read"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+keywords = ["pytest", "environment variables", "monkeypatch", "testing"]
+classifiers = ["Framework :: Pytest", "Topic :: Software Development :: Testing"]
+dependencies = ["pytest>=7"]
+
+[project.entry-points.pytest11]
+envmiss = "pytest_envmiss.plugin"
+
+[project.urls]
+Source = "https://github.com/zq9hlt0/pytest-envmiss"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "LICENSE"]
