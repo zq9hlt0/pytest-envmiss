@@ -151,3 +151,48 @@ def test_a_home_directory_expanded_at_import(app, monkeypatch):
                  "    monkeypatch.setenv('HOME', 'elsewhere')\n")
     result.assert_outcomes(passed=1, warnings=1)
     result.stdout.fnmatch_lines(["*'HOME' was changed*app?paths.py:3,*"])
+
+
+def test_a_spawned_process_counts_as_reading(app):
+    result = run(app, """
+from concurrent.futures import ProcessPoolExecutor
+import multiprocessing
+
+def test_a(monkeypatch):
+    monkeypatch.setenv("API_URL", "x")
+    context = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(1, mp_context=context) as pool:
+        assert pool.submit(os.getenv, "API_URL").result() == "x"
+""")
+    result.assert_outcomes(passed=1, warnings=0)
+
+
+def test_a_reload_updates_what_the_module_holds(app):
+    result = run(app, """
+def test_a(monkeypatch):
+    monkeypatch.setenv("API_URL", "x")
+    importlib.reload(config)
+
+def test_b(monkeypatch):
+    monkeypatch.setenv("API_URL", "x")
+    assert config.url() == "x"
+""")
+    result.assert_outcomes(passed=2, warnings=0)
+
+
+def test_an_inprocess_run_leaves_the_outer_one_watching(app):
+    result = run(app, """
+def test_a(pytester):
+    pytester.makepyfile("def test_inner(): pass")
+    pytester.runpytest_inprocess("-p", "no:cacheprovider").assert_outcomes(passed=1)
+
+def test_b(monkeypatch):
+    monkeypatch.setenv("API_URL", "x")
+    config.load("API_URL")
+
+def test_c(monkeypatch):
+    monkeypatch.setenv("REGION", "x")
+""", "-p", "pytester")
+    result.assert_outcomes(passed=3)
+    result.stdout.fnmatch_lines(["*'REGION' was changed*on app?config.py:9,*"])
+    result.stdout.no_fnmatch_line("*'API_URL' was changed*")

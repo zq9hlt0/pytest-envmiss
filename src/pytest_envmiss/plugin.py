@@ -52,6 +52,7 @@ class Recorder:
         self.in_test = False
         self._original = None
         self._audit_added = False
+        self.owned = False
 
     def install(self):
         if self._original is not None:
@@ -95,7 +96,7 @@ class Recorder:
             frame = frame.f_back
         if importing:
             where = (product.f_code.co_filename, product.f_lineno)
-            self.at_import.setdefault(name, {}).setdefault(where, _value(name))
+            self.at_import.setdefault(name, {})[where] = _value(name)
 
     def _is_test_file(self, filename):
         parts = filename.replace("\\", "/").split("/")
@@ -171,9 +172,12 @@ def pytest_configure(config):
     mode = config.getoption("--envmiss") or config.getini("envmiss")
     if mode not in ("warn", "fail", "off"):
         raise pytest.UsageError("envmiss must be warn, fail or off, not %r" % mode)
+    if recorder.owned:
+        return  # an in-process run inside this one: leave the outer run alone
     if mode == "off":
         recorder.uninstall()
         return
+    recorder.owned = True
     recorder.install()
     recorder.audit()
     recorder.root = str(config.rootpath).rstrip("/\\")
@@ -224,7 +228,16 @@ class EnvMiss:
             recorder.settle(getattr(patch, "_envmiss", ()))
             leave(patch)
 
+        from multiprocessing.process import BaseProcess
+        start = BaseProcess.start
+
+        def patched_start(process):
+            if recorder.in_test:
+                recorder.changed.clear()
+            start(process)
+
         for owner, name, new, old in (
+                (BaseProcess, "start", patched_start, start),
                 (MonkeyPatch, "setitem", patched_setitem, setitem),
                 (MonkeyPatch, "delitem", patched_delitem, delitem),
                 (MonkeyPatch, "undo", patched_undo, undo),
@@ -237,6 +250,7 @@ class EnvMiss:
         for owner, name, old in reversed(self._restore):
             setattr(owner, name, old)
         self._restore = []
+        recorder.owned = False
         recorder.uninstall()
 
     @pytest.hookimpl(tryfirst=True)
