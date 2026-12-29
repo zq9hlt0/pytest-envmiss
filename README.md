@@ -36,7 +36,12 @@ pip install .
 
 pytest picks it up by itself. It follows `monkeypatch.setenv`,
 `monkeypatch.delenv`, `monkeypatch.setitem` and `delitem` on `os.environ`, and
-`mock.patch.dict(os.environ, ...)` (which `mocker.patch.dict` uses).
+`mock.patch.dict(os.environ, ...)` (which `mocker.patch.dict` uses). It also
+follows direct assignment and deletion, `os.environ["X"] = value` and
+`del os.environ["X"]`, from test files and `conftest.py` during function-scoped
+fixture setup and the test itself. Restoring a variable to its value at the
+start of the test does not count as a new change; an unread temporary change
+can still be reported.
 
 ## Options
 
@@ -63,8 +68,10 @@ pytest picks it up by itself. It follows `monkeypatch.setenv`,
   class built from `os.environ`) may not be counted as reading a given name.
 - Modules of installed, non-editable packages, and anything outside pytest's
   root directory.
-- `os.environ["X"] = ...` written directly in a test, `os.environb`, and reads
-  made by C code.
+- Direct writes from non-test helper modules, wider-than-function fixtures,
+  or fixture teardown. It does not follow `os.environ.pop`, `update`,
+  `setdefault`, or `clear`, nor writes via `os.environb` or `os.putenv` or
+  reads made by C code.
 - Patching the copied value as well (`monkeypatch.setattr(config, "API_URL",
   ...)`) does not silence the report: the variable itself still went unread.
   Drop the `setenv`, or mark the test.

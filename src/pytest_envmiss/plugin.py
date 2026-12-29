@@ -49,6 +49,8 @@ class Recorder:
         self.at_import = {}     # name -> {(filename, line): value read}
         self.changed = {}       # name -> not read since the test changed it
         self.findings = {}
+        self.start = {}         # the environment as this test found it
+        self.track_direct = False
         self.in_test = False
         self._original = None
         self._audit_added = False
@@ -123,17 +125,32 @@ class Recorder:
         if self.in_test:
             self.changed[name] = True
 
+    def direct_change(self, name, before):
+        after = _value(name)
+        if before == after:
+            return
+        raw = self.start.get(os.environ.encodekey(name))
+        if after == (None if raw is None else os.environ.decodevalue(raw)):
+            # The old change may have been unread, but restoring it isn't
+            # a fresh change. Use the value from before the successful write.
+            self.settle_value(name, before)
+        else:
+            self.change(name)
+
+    def settle_value(self, name, now):
+        if not self.changed.pop(name, None):
+            return
+        for (filename, line), then in self.at_import.get(name, {}).items():
+            if now != then:
+                if self.root and filename.startswith(self.root + os.sep):
+                    filename = filename[len(self.root) + 1:]
+                self.findings[(name, filename, line)] = None
+
     def settle(self, names=None):
         """Judge changes that are about to be undone, or all of them."""
         for name in list(self.changed if names is None else names):
-            if not self.changed.pop(name, None):
-                continue
-            now = _value(name)
-            for (filename, line), then in self.at_import.get(name, {}).items():
-                if now != then:
-                    if self.root and filename.startswith(self.root + os.sep):
-                        filename = filename[len(self.root) + 1:]
-                    self.findings[(name, filename, line)] = None
+            if name in self.changed:
+                self.settle_value(name, _value(name))
 
     def drain(self):
         found, self.findings, self.changed = list(self.findings), {}, {}
@@ -198,6 +215,19 @@ class EnvMiss:
         patcher = type(mock.patch.dict({}))
         enter, leave = patcher._patch_dict, patcher._unpatch_dict
 
+        def watch_direct(write):
+            def wrapped(environ, key, *args):
+                if (recorder.track_direct and environ is os.environ
+                        and isinstance(key, str)
+                        and recorder._is_test_file(sys._getframe(1).f_code.co_filename)):
+                    name = _name(key)
+                    before = _value(name)
+                    write(environ, key, *args)
+                    recorder.direct_change(name, before)
+                else:
+                    write(environ, key, *args)
+            return wrapped
+
         def patched_setitem(monkeypatch, dic, name, value):
             setitem(monkeypatch, dic, name, value)
             if dic is os.environ:
@@ -225,7 +255,12 @@ class EnvMiss:
                 patch._envmiss = touched
 
         def patched_leave(patch):
-            recorder.settle(getattr(patch, "_envmiss", ()))
+            names = set(getattr(patch, "_envmiss", ()))
+            if patch.in_dict is os.environ:
+                # Leaving also undoes anything written inside the block.
+                names.update(n for n in recorder.changed
+                             if _value(n) != patch._original.get(n))
+            recorder.settle(names)
             leave(patch)
 
         from multiprocessing.process import BaseProcess
@@ -235,6 +270,11 @@ class EnvMiss:
             if recorder.in_test:
                 recorder.changed.clear()
             start(process)
+
+        for name in ("__setitem__", "__delitem__"):
+            old = getattr(_Environ, name)
+            setattr(_Environ, name, watch_direct(old))
+            self._restore.append((_Environ, name, old))
 
         for owner, name, new, old in (
                 (BaseProcess, "start", patched_start, start),
@@ -251,12 +291,42 @@ class EnvMiss:
             setattr(owner, name, old)
         self._restore = []
         recorder.owned = False
+        recorder.track_direct = False
         recorder.uninstall()
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_setup(self, item):
         recorder.drain()
+        recorder.start = dict(os.environ._data)
         recorder.in_test = item.get_closest_marker("allow_unread_env") is None
+        recorder.track_direct = recorder.in_test
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_fixture_setup(self, fixturedef, request):
+        if fixturedef.scope == "function" or not recorder.track_direct:
+            yield
+            return
+        # A wider fixture's writes serve many tests, not only the first one.
+        before = dict(os.environ._data)
+        recorder.track_direct = False
+        try:
+            yield
+        finally:
+            recorder.track_direct = True
+        after = os.environ._data
+        for key in before.keys() | after.keys():
+            if before.get(key) != after.get(key):
+                if key in after:
+                    recorder.start[key] = after[key]
+                else:
+                    recorder.start.pop(key, None)
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_runtest_teardown(self, item):
+        # Direct writes now are usually fixture cleanup, possibly for a
+        # fixture set up by a previous test. Don't count them as new changes.
+        recorder.track_direct = False
+        yield
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):
