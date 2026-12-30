@@ -57,6 +57,8 @@ can still be reported.
 - The variable is read again while it is changed, by your code or a library:
   a function reads it when called, the module is reloaded, or it is imported for
   the first time.
+- The module that copied it is run again while it is changed, for example with
+  `importlib.reload`, even if this time a branch never reaches the read.
 - The test sets it to what the import already saw.
 - The test starts a child process, which gets the environment without Python
   reading it.

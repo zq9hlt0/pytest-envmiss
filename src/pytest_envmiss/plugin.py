@@ -54,7 +54,8 @@ class Recorder:
     def __init__(self):
         self.root = None
         self.test_patterns = ["conftest.py"]
-        self.at_import = {}     # name -> {(filename, line): value read}
+        self.at_import = {}     # name -> {(filename, line): (value read, module files)}
+        self.redone = {}        # name -> module files run again since it was changed
         self.changed = {}       # name -> not read since the test changed it
         self.findings = {}
         self.start = {}         # the environment as this test found it
@@ -97,19 +98,21 @@ class Recorder:
             return
         self.changed.pop(name, None)
         # Was this read made while a module of yours was being imported?
-        product, importing = None, False
+        product, module = None, None
         while frame is not None:
             filename = frame.f_code.co_filename
             if self._is_product(filename):
                 if product is None:
                     product = frame
                 if frame.f_code.co_name == "<module>":
-                    importing = True
+                    module = filename
                     break
             frame = frame.f_back
-        if importing:
+        if module is not None:
             where = (product.f_code.co_filename, product.f_lineno)
-            self.at_import.setdefault(name, {})[where] = _value(name)
+            sites = self.at_import.setdefault(name, {})
+            modules = sites.get(where, (None, frozenset()))[1]
+            sites[where] = (_value(name), modules | {module})
 
     def _is_test_file(self, filename):
         parts = filename.replace("\\", "/").split("/")
@@ -135,6 +138,7 @@ class Recorder:
     def change(self, name):
         if self.in_test:
             self.changed[name] = True
+            self.redone.pop(name, None)
 
     def direct_change(self, name, before):
         after = _value(name)
@@ -158,8 +162,11 @@ class Recorder:
     def settle_value(self, name, now):
         if not self.changed.pop(name, None):
             return
-        for (filename, line), then in self.at_import.get(name, {}).items():
-            if now != then:
+        redone = self.redone.get(name, set())
+        for (filename, line), (then, modules) in self.at_import.get(name, {}).items():
+            # A module run again has made its copies again, even if this time
+            # it never got as far as reading the variable.
+            if now != then and not modules <= redone:
                 if self.root and filename.startswith(self.root + os.sep):
                     filename = filename[len(self.root) + 1:]
                 self.findings[(name, filename, line)] = None
@@ -172,6 +179,7 @@ class Recorder:
 
     def drain(self):
         found, self.findings, self.changed = list(self.findings), {}, {}
+        self.redone = {}
         return found
 
     def audit(self):
@@ -180,8 +188,15 @@ class Recorder:
         self._audit_added = True
 
         def hook(event, args):
-            if self.in_test and self.changed and event in _SPAWNS:
+            if not (self.in_test and self.changed):
+                return
+            if event in _SPAWNS:
                 self.changed.clear()
+            elif event == "exec":  # a module body run by import or reload
+                code = args[0]
+                if getattr(code, "co_name", None) == "<module>":
+                    for name in self.changed:
+                        self.redone.setdefault(name, set()).add(code.co_filename)
 
         sys.addaudithook(hook)
 

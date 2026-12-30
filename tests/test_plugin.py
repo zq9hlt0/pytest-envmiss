@@ -569,3 +569,49 @@ def test_environ_replaced_by_a_module_fixture(app):
                  "def test_a():\n    pass\n"
                  "def test_b():\n    with mock.patch.dict(os.environ, {'Y': '1'}):\n        pass\n")
     result.assert_outcomes(passed=2, warnings=0)
+
+
+BRANCH = """
+import os
+if os.getenv("MODE") == "on" and os.getenv("EXTRA"):
+    pass
+"""
+
+
+def branch_app(app):
+    (app.path / "app" / "branch.py").write_text(BRANCH)
+    (app.path / "app" / "other.py").write_text("")
+
+
+def test_a_reload_that_skips_the_read_stays_quiet(app, monkeypatch):
+    monkeypatch.setenv("MODE", "on")
+    monkeypatch.delenv("EXTRA", raising=False)
+    branch_app(app)
+    result = run(app, """
+from app import branch
+
+def test_a(monkeypatch):
+    monkeypatch.setenv("MODE", "off")
+    monkeypatch.setenv("EXTRA", "x")
+    importlib.reload(branch)
+""", "--envmiss=fail")
+    result.assert_outcomes(passed=1, warnings=0)
+
+
+@pytest.mark.parametrize("body", [
+    # run again before the change, not after it
+    "    importlib.reload(branch)\n    monkeypatch.setenv('EXTRA', 'y')\n",
+    # changed again after the reload
+    "    monkeypatch.setenv('EXTRA', 'y')\n    importlib.reload(branch)\n"
+    "    monkeypatch.setenv('EXTRA', 'z')\n",
+    # a different module is run again
+    "    monkeypatch.setenv('EXTRA', 'y')\n    importlib.reload(other)\n",
+])
+def test_only_a_later_rerun_of_the_reading_module_counts(app, monkeypatch, body):
+    monkeypatch.setenv("MODE", "on")
+    monkeypatch.setenv("EXTRA", "x")
+    branch_app(app)
+    result = run(app, "from app import branch, other\n\ndef test_a(monkeypatch):\n" + body,
+                 "--envmiss=fail")
+    result.stdout.fnmatch_lines(["*'EXTRA' was changed*app?branch.py:3,*"])
+    result.assert_outcomes(failed=1)
