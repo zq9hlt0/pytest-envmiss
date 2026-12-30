@@ -195,7 +195,8 @@ class Recorder:
             elif event == "exec":  # a module body run by import or reload
                 code = args[0]
                 if getattr(code, "co_name", None) == "<module>":
-                    for name in self.changed:
+                    # a copy: another thread may import at the same moment
+                    for name in list(self.changed):
                         self.redone.setdefault(name, set()).add(code.co_filename)
 
         sys.addaudithook(hook)

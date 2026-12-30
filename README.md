@@ -58,7 +58,8 @@ can still be reported.
   a function reads it when called, the module is reloaded, or it is imported for
   the first time.
 - The module that copied it is run again while it is changed, for example with
-  `importlib.reload`, even if this time a branch never reaches the read.
+  `importlib.reload`, even if this time a branch never reaches the read. Running its
+  file again some other way, such as with `runpy`, counts too.
 - The test sets it to what the import already saw.
 - The test starts a child process, which gets the environment without Python
   reading it.
