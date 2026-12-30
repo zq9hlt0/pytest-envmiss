@@ -70,6 +70,9 @@ can still be reported.
   class built from `os.environ`) may not be counted as reading a given name.
 - Modules of installed, non-editable packages, and anything outside pytest's
   root directory.
+- A test that replaces `os.environ` itself, with a plain dict for example.
+  What it writes to the replacement is not followed; changes to the real
+  environment are still judged.
 - Direct writes from non-test helper modules, wider-than-function fixtures,
   or fixture teardown; writes via
   `os.environb` or `os.putenv`; and reads made by C code.

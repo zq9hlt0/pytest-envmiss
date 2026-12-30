@@ -535,3 +535,37 @@ def test_union_update_and_popitem_from_a_helper_module_stay_quiet(app, monkeypat
     result = run(app, "from app import helper\n" + ONLY_API_URL % "helper.write()",
                  "--envmiss=fail")
     result.assert_outcomes(passed=1, warnings=0)
+
+
+@pytest.mark.parametrize("replace", [
+    "    monkeypatch.setattr('os.environ', {'X': '1'})\n",
+    "    monkeypatch.setattr(os, 'environ', {'X': '1'})\n",
+    "    mock.patch.object(os, 'environ', {'X': '1'}).start()\n",
+])
+def test_a_replaced_environ_does_not_break_the_run(app, replace):
+    # Flask's tests swap in a plain dict; pytest used to stop with INTERNALERROR.
+    result = run(app, "def test_a(monkeypatch):\n" + replace +
+                 "    monkeypatch.setitem(os.environ, 'X', '2')\n"
+                 "    with mock.patch.dict(os.environ, {'Y': '1'}):\n        pass\n"
+                 "    monkeypatch.delitem(os.environ, 'X')\n"
+                 "    mock.patch.stopall()\n"
+                 "def test_b(monkeypatch):\n    monkeypatch.setenv('API_URL', 'x')\n")
+    result.assert_outcomes(passed=2, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*app?config.py:4,*"])
+    result.stdout.no_fnmatch_line("*INTERNALERROR*")
+
+
+def test_an_unread_change_made_before_environ_is_replaced_is_reported(app):
+    result = run(app, "def test_a(monkeypatch):\n"
+                 "    monkeypatch.setenv('API_URL', 'x')\n"
+                 "    monkeypatch.setattr(os, 'environ', {})\n")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*'API_URL' was changed*"])
+
+
+def test_environ_replaced_by_a_module_fixture(app):
+    result = run(app, "@pytest.fixture(scope='module', autouse=True)\n"
+                 "def fake():\n    with mock.patch.object(os, 'environ', {}):\n        yield\n"
+                 "def test_a():\n    pass\n"
+                 "def test_b():\n    with mock.patch.dict(os.environ, {'Y': '1'}):\n        pass\n")
+    result.assert_outcomes(passed=2, warnings=0)

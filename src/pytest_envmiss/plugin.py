@@ -14,7 +14,10 @@ from unittest import mock
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
 
-_Environ = type(os.environ)
+# A test can replace os.environ with a plain dict. Everything here means the real
+# one, which is what holds the variables, so keep hold of it from the start.
+_environ = os.environ
+_Environ = type(_environ)
 # These methods call the same item operations as direct writes. Use exact
 # frames so we don't mistake a write from a user helper for a test write.
 _MAPPING_MUTATORS = tuple(getattr(getattr(_Environ, name), "__code__", None)
@@ -38,13 +41,13 @@ class EnvMissWarning(pytest.PytestWarning):
 
 def _name(key):
     """The variable's name as the environment stores it (Windows ignores case)."""
-    return os.environ.decodekey(os.environ.encodekey(key))
+    return _environ.decodekey(_environ.encodekey(key))
 
 
 def _value(name):
     """The current value, without counting as a read."""
-    raw = os.environ._data.get(os.environ.encodekey(name))
-    return None if raw is None else os.environ.decodevalue(raw)
+    raw = _environ._data.get(_environ.encodekey(name))
+    return None if raw is None else _environ.decodevalue(raw)
 
 
 class Recorder:
@@ -70,7 +73,7 @@ class Recorder:
         recorder = self
 
         def __getitem__(environ, key):
-            if environ is os.environ and isinstance(key, str):
+            if environ is _environ and isinstance(key, str):
                 recorder.read(_name(key), sys._getframe(1))
             return original(environ, key)
 
@@ -137,8 +140,8 @@ class Recorder:
         after = _value(name)
         if before == after:
             return
-        raw = self.start.get(os.environ.encodekey(name))
-        restored = after == (None if raw is None else os.environ.decodevalue(raw))
+        raw = self.start.get(_environ.encodekey(name))
+        restored = after == (None if raw is None else _environ.decodevalue(raw))
         if name in self.cleared:
             self.cleared.discard(name)
             if restored:
@@ -232,7 +235,7 @@ class EnvMiss:
 
         def watch_direct(write):
             def wrapped(environ, key, *args):
-                if (recorder.track_direct and environ is os.environ
+                if (recorder.track_direct and environ is _environ
                         and isinstance(key, str)):
                     caller = sys._getframe(1)
                     while caller and caller.f_code in _MAPPING_MUTATORS:
@@ -249,7 +252,7 @@ class EnvMiss:
         clear = _Environ.clear
 
         def patched_clear(environ, *args, **kwargs):
-            if (not recorder.track_direct or environ is not os.environ
+            if (not recorder.track_direct or environ is not _environ
                     or not recorder._is_test_file(sys._getframe(1).f_code.co_filename)):
                 return clear(environ, *args, **kwargs)
             # Some Python versions clear the backing store directly, without
@@ -271,25 +274,25 @@ class EnvMiss:
 
         def patched_setitem(monkeypatch, dic, name, value):
             setitem(monkeypatch, dic, name, value)
-            if dic is os.environ:
+            if dic is _environ:
                 recorder.change(_name(name))
 
         def patched_delitem(monkeypatch, dic, name, raising=True):
             delitem(monkeypatch, dic, name, raising)
-            if dic is os.environ:
+            if dic is _environ:
                 recorder.change(_name(name))
 
         def patched_undo(monkeypatch):
             recorder.settle([_name(key) for dic, key, _ in monkeypatch._setitem
-                             if dic is os.environ])
+                             if dic is _environ])
             undo(monkeypatch)
 
         def patched_enter(patch):
-            before = dict(os.environ._data)
+            before = dict(_environ._data)
             enter(patch)
-            if patch.in_dict is os.environ:
-                after = os.environ._data
-                touched = {os.environ.decodekey(k) for k in set(before) | set(after)
+            if patch.in_dict is _environ:
+                after = _environ._data
+                touched = {_environ.decodekey(k) for k in set(before) | set(after)
                            if before.get(k) != after.get(k)}
                 for name in touched:
                     recorder.change(name)
@@ -297,7 +300,7 @@ class EnvMiss:
 
         def patched_leave(patch):
             names = set(getattr(patch, "_envmiss", ()))
-            if patch.in_dict is os.environ:
+            if patch.in_dict is _environ:
                 # Leaving also undoes anything written inside the block.
                 names.update(n for n in recorder.changed
                              if _value(n) != patch._original.get(n))
@@ -343,7 +346,7 @@ class EnvMiss:
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_setup(self, item):
         recorder.drain()
-        recorder.start = dict(os.environ._data)
+        recorder.start = dict(_environ._data)
         recorder.cleared.clear()
         recorder.in_test = item.get_closest_marker("allow_unread_env") is None
         recorder.track_direct = recorder.in_test
@@ -354,13 +357,13 @@ class EnvMiss:
             yield
             return
         # A wider fixture's writes serve many tests, not only the first one.
-        before = dict(os.environ._data)
+        before = dict(_environ._data)
         recorder.track_direct = False
         try:
             yield
         finally:
             recorder.track_direct = True
-        after = os.environ._data
+        after = _environ._data
         for key in before.keys() | after.keys():
             if before.get(key) != after.get(key):
                 if key in after:
