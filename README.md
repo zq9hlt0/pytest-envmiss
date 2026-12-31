@@ -86,6 +86,10 @@ can still be reported.
   test does not reach that other read. The message is still true for the value
   copied at import.
 - Copying the whole environment during a test counts as reading every variable.
+- Reads made by test code itself (test modules, `conftest.py` and anything
+  under a `tests/` or `test/` directory) don't count. A test that sets such a
+  variable and only reads it back, directly or through a test helper, is still
+  reported.
 
 Tested on Python 3.9, 3.10, 3.12, 3.13 and 3.15.
 
