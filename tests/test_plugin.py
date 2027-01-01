@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 pytest_plugins = ["pytester"]
@@ -94,6 +96,36 @@ def test_reports_every_way_of_setting_it(app, body):
 def test_stays_quiet(app, body):
     result = run(app, body, "--envmiss=fail")
     result.assert_outcomes(passed=1, warnings=0)
+
+
+@pytest.mark.skipif(not os.supports_bytes_environ, reason="no bytes environment")
+@pytest.mark.parametrize("lookup", ["os.environb[b'API_URL']", "os.getenvb(b'API_URL')"])
+def test_bytes_read_by_product_counts_as_a_reread(app, lookup):
+    (app.path / "app" / "bytes_config.py").write_text(
+        "import os\n\ndef url():\n    return %s\n" % lookup)
+    result = run(app, "from app import bytes_config\n"
+                 "def test_a(monkeypatch):\n"
+                 "    monkeypatch.setenv('API_URL', 'updated')\n"
+                 "    assert bytes_config.url() == b'updated'\n", "--envmiss=fail")
+    result.assert_outcomes(passed=1, warnings=0)
+
+
+@pytest.mark.skipif(not os.supports_bytes_environ, reason="no bytes environment")
+def test_bytes_read_at_import_is_reported_even_if_the_test_reads_it(app):
+    (app.path / "app" / "bytes_config.py").write_text(
+        r'''import os
+
+CACHED = os.getenvb(b'ENVMISS_BYTES_\xff')
+''')
+    result = run(app, r'''from app import bytes_config
+
+def test_a(monkeypatch):
+    key = b'ENVMISS_BYTES_\xff'
+    monkeypatch.setenv(os.fsdecode(key), 'updated')
+    assert os.environb[key] == b'updated'
+''')
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*ENVMISS_BYTES_* was changed*app?bytes_config.py:3,*"])
 
 
 def test_a_fixture_value_read_by_the_test_call_stays_quiet(app):

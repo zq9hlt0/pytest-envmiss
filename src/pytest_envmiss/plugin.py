@@ -17,13 +17,14 @@ from _pytest.monkeypatch import MonkeyPatch
 # A test can replace os.environ with a plain dict. Everything here means the real
 # one, which is what holds the variables, so keep hold of it from the start.
 _environ = os.environ
+_environb = getattr(os, "environb", None)
 _Environ = type(_environ)
 # These methods call the same item operations as direct writes. Use exact
 # frames so we don't mistake a write from a user helper for a test write.
 _MAPPING_MUTATORS = tuple(getattr(getattr(_Environ, name), "__code__", None)
                           for name in ("pop", "popitem", "update", "setdefault",
                                        "__ior__"))  # __ior__ is |=
-# Frames that only pass a read on: os.getenv, Mapping.get and __contains__.
+# Frames that only pass a read on: os.getenv/getenvb, Mapping.get and __contains__.
 _PASS_THROUGH = {os.__file__, sys.modules["_collections_abc"].__file__, "<frozen os>",
                  "<frozen _collections_abc>"}
 # Saving and restoring the environment reads it, which tells nothing about the
@@ -76,6 +77,10 @@ class Recorder:
         def __getitem__(environ, key):
             if environ is _environ and isinstance(key, str):
                 recorder.read(_name(key), sys._getframe(1))
+            elif environ is _environb and isinstance(key, bytes):
+                # The POSIX views share storage. Use the text view's decoder
+                # so byte keys, including non-UTF-8 names, match text writes.
+                recorder.read(_environ.decodekey(key), sys._getframe(1))
             return original(environ, key)
 
         _Environ.__getitem__ = __getitem__

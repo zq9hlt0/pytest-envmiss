@@ -65,6 +65,10 @@ can still be reported.
   reading it.
 - No module of yours read it at import.
 
+On POSIX, reads through `os.environb` and `os.getenvb` count the same way as
+reads through `os.environ` and `os.getenv`. Writes through `os.environb` are
+not tracked.
+
 ## What it cannot see
 
 - Values cached after import, such as a settings function under
